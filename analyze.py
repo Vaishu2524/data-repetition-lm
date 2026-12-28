@@ -98,8 +98,67 @@ def markdown(table):
     print("\n".join(lines))
 
 
+def ablations():
+    """Summarise results/ablations.jsonl, compared with the matching main runs."""
+    path = OUT / "ablations.jsonl"
+    if not path.exists():
+        return []
+    main = summarise(load())
+    base = {(r["model"], r["unique"]): r for r in main}
+    groups = {}
+    for r in map(json.loads, path.read_text().splitlines()):
+        key = (r["experiment"], r["model"], r["unique_chars"], r["dropout"], r["slice"])
+        groups.setdefault(key, []).append(r)
+    rows = []
+    for (exp, model, unique, dropout, sl), rs in sorted(groups.items()):
+        f = [r["curve"][-1]["val_loss"] for r in rs]
+        b = [min(p["val_loss"] for p in r["curve"]) for r in rs]
+        ref = base[(model, unique)]
+        rows.append({"experiment": exp, "model": model, "unique": unique, "epochs": rs[0]["epochs"],
+                     "dropout": dropout, "slice": sl, "seeds": len(rs), "final": st.mean(f),
+                     "spread": (max(f) - min(f)) / 2, "best": st.mean(b),
+                     "baseline_final": ref["final"], "baseline_best": ref["best"]})
+    lines = ["", "## Follow-up experiments", "",
+             "Baseline = the same model and slice from the main grid (contiguous slice, no dropout).", "",
+             "| Experiment | Model | Epochs | Setting | Final held-out loss | Best | Baseline final | Baseline best |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for r in rows:
+        setting = f"dropout {r['dropout']}" if r["experiment"] == "dropout" else f"{r['slice']} slice"
+        lines.append(f"| {r['experiment']} | {r['model']} | {r['epochs']:g} | {setting} | "
+                     f"{r['final']:.3f} ± {r['spread']:.3f} | {r['best']:.3f} | {r['baseline_final']:.3f} | {r['baseline_best']:.3f} |")
+    with (OUT / "results.md").open("a") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    variety_chart(rows, {(r["model"], r["unique"]): r for r in main})
+    return rows
+
+
+def variety_chart(rows, base):
+    v = sorted((r for r in rows if r["experiment"] == "variety"), key=lambda r: r["epochs"])
+    if not v:
+        return
+    fresh = base[("small", 1_000_000)]["final"]
+    fig, ax = plt.subplots(figsize=(7, 3.8), dpi=150)
+    xs = range(len(v))
+    w = 0.34
+    for off, label, vals, color in ((-w / 2 - 0.01, "contiguous slice", [r["baseline_final"] for r in v], "#9bc1ee"),
+                                    (w / 2 + 0.01, "spread across the corpus", [r["final"] for r in v], "#2a78d6")):
+        bars = ax.bar([x + off for x in xs], [y - 1.5 for y in vals], width=w, bottom=1.5, color=color, label=label)
+        for b, y in zip(bars, vals):
+            ax.text(b.get_x() + b.get_width() / 2, y - 0.045, f"{y:.2f}", ha="center", color="white" if color == "#2a78d6" else INK,
+                    fontsize=10, fontweight="bold")
+    ax.axhline(fresh, color=MUTED, linewidth=1, linestyle="--")
+    ax.text(0.5, fresh + 0.015, f"reference: 1M chars, 1.5 epochs ({fresh:.2f})", ha="center", color=MUTED, fontsize=9)
+    ax.set_xticks(list(xs)); ax.set_xticklabels([f"{r['epochs']:g} epochs ({r['unique'] // 1000}K chars)" for r in v])
+    ax.set_ylim(1.5, 2.35); ax.set_ylabel("Held-out loss", color=MUTED)
+    ax.legend(frameon=False, loc="upper left")
+    style(ax, "Same amount of unique text, more variety: most of the cost goes away")
+    fig.tight_layout(); fig.savefig(OUT / "variety.png"); plt.close(fig)
+
+
 if __name__ == "__main__":
     runs = load()
     table = summarise(runs)
     markdown(table)
     charts(table, runs)
+    ablations()

@@ -42,3 +42,12 @@ def test_training_lowers_loss_and_is_reproducible():
 def test_every_condition_gets_the_same_budget():
     assert BUDGET == STEPS * BATCH * CONTEXT == 1_536_000
     assert all(u <= 1_015_394 for u in UNIQUE)
+
+
+def test_spread_slice_has_the_right_size_and_covers_the_corpus():
+    from run_ablations import PIECE, spread_slice
+    pool = torch.arange(1_000_000)
+    s = spread_slice(pool, 96_000)
+    assert len(s) == 96_000
+    assert s[0] == 0 and s[-1] == 999_999
+    assert len(set(s.tolist())) == 96_000   # no character used twice

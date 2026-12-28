@@ -1,0 +1,142 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{microtype}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\input{tables.tex}
+
+\title{Repetition or Variety? Data-Constrained Training of Small Language Models}
+\author{Vaishali Chouhan\\ \small Indian Institute of Technology Kharagpur\\ \small\url{https://github.com/Vaishu2524/data-repetition-lm}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+When fresh text runs out, a language model must see the same data again. I study this in a controlled setting: 28 character-level transformer models trained from scratch on Tiny Shakespeare, every one with the same budget of 1.5M training tokens. Holding the budget fixed, I vary how often the unique data repeats (1.5 to 64 epochs), the model size (0.82M and 3.21M parameters), dropout, and how the unique data is chosen. Three results stand out. First, the larger model has the lower held-out loss on fresh data but the higher loss on repeated data, and the two curves cross near 4 epochs. Second, most of the apparent cost of repetition is a cost of low variety: when the same number of characters is drawn from across the whole corpus instead of from its start, 4 epochs match fresh data (held-out loss 1.750 against 1.769), in line with results at far larger scale. Third, dropout slows memorisation but does not lower the best held-out loss reached; it ends where early stopping does. All code, run logs and tests are public.
+\end{abstract}
+
+\section{Introduction}
+Language models are now trained on most of the public text that exists, so the question of what to do once the data runs out is practical. Muennighoff et al.~\cite{muennighoff2023} trained models of up to 9B parameters and found that, for a fixed compute budget, up to about 4 epochs of repeated data give nearly the same loss as unique data, while further repetition is worth less and less.
+
+That study varies how often data repeats while drawing the unique data from a very large and varied corpus. In a small corpus, a smaller unique set is usually also a narrower one: it covers fewer topics, authors or styles. This report asks how much of the measured cost of repetition is caused by repetition itself, and how much by this loss of variety. It also asks how model size and dropout interact with repetition.
+
+I answer these questions with small experiments that run on a laptop CPU. The scale is tiny, so the aim is not new state-of-the-art numbers but a clean, reproducible test of each effect with the budget held fixed.
+
+\section{Setup}
+\paragraph{Data.} Tiny Shakespeare (1.1M characters, 65 distinct characters). The last 100K characters are held out and never used for training. Held-out loss is the mean cross-entropy in nats per character over 640 fixed windows of 64 characters from this held-out text.
+
+\paragraph{Unique data.} In the main grid the unique data is the first $U$ characters of the training text, with $U \in \{1000\text{K}, 384\text{K}, 96\text{K}, 24\text{K}\}$. With a budget of $B = 1{,}536{,}000$ tokens, this gives $B/U \approx 1.5$, 4, 16 and 64 epochs. In the variety experiment the same $U$ characters are instead taken as 2,000-character pieces spaced evenly across the whole training text.
+
+\paragraph{Models.} A decoder-only transformer written in PyTorch with 4 layers, 4 attention heads, a context of 64 characters, pre-layer normalisation and GELU feed-forward layers. Width 128 gives 0.82M parameters (``small'') and width 256 gives 3.21M (``medium'').
+
+\paragraph{Training.} 1,500 steps with batches of 16 windows, AdamW (learning rate $3\times10^{-3}$, weight decay 0.1, $\beta = (0.9, 0.95)$), a 5\% linear warm-up, cosine decay and gradient clipping at 1.0. Held-out loss is measured every 250 steps. Every setting is run with 2 seeds, and results report the mean with half the range. Small runs take about 70 seconds on 2 CPU cores and medium runs about 200 seconds.
+
+\section{Results}
+
+\subsection{Model size and repetition}
+Table~\ref{tab:main} and Figure~\ref{fig:main} show the main grid. Held-out loss rises with every step up in repetition for both models. On near-unique data the medium model is better by 0.055. At 4 epochs the two are within 0.01. At 16 and 64 epochs the medium model is worse, by 0.087 and 0.783.
+
+The gap between held-out and training loss explains why. It grows with repetition and is always larger for the medium model (Table~\ref{tab:main}, last column). With little unique data, the extra capacity of the larger model goes into memorising the training text rather than into patterns that carry over to new text.
+
+\begin{table}[h]
+\centering
+\caption{Main grid. Final and best held-out loss (lower is better), and the gap between final held-out and training loss.}
+\label{tab:main}
+\small
+\begin{tabular}{lcccccc}
+\toprule
+Params & Unique & Epochs & Final held-out & Best held-out & Held-out $-$ train \\
+\midrule
+\TabMain
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.78\linewidth]{loss_vs_repetition.png}
+\caption{Final held-out loss against the number of epochs, with the budget fixed. Error bars show half the range over 2 seeds.}
+\label{fig:main}
+\end{figure}
+
+\subsection{Memorisation and early stopping}
+At 64 epochs the medium model's training loss falls to 0.18 while its held-out loss climbs from 2.42 at step 250 to 4.52 at the end (Figure~\ref{fig:curves}). The best held-out loss is reached at step 250, after about 10 epochs. Stopping there would give 2.449 instead of 4.509, but this is still far behind the 1.714 reached with near-unique data: early stopping avoids the damage of memorisation, but it cannot recover information that the model never saw.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.72\linewidth]{val_curves_medium.png}
+\caption{Held-out loss during training for the medium model (seed 0) at each level of repetition.}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Repetition or variety?}
+In the main grid, 4 epochs cost about 0.2 nats per character. This is much more than Muennighoff et al.\ report, and the held-out loss at 4 epochs was still falling at the end of training, so memorisation does not explain it. A likely cause is that the first 384K characters cover fewer plays and characters than the first 1M.
+
+To test this, I kept the number of unique characters and the budget the same, and changed only where the characters come from. Table~\ref{tab:var} and Figure~\ref{fig:var} show the result for the small model. With the spread slice, 4 epochs reach 1.750, as good as 1.5 epochs of 1M characters (1.769) within the seed range. The cost of 4 epochs in the main grid therefore came almost entirely from lower variety, and the result agrees with the much larger study. At 16 epochs, spreading the slice removes 78\% of the gap to the near-unique run (2.209 to 1.865). The rest, about 0.1, is a real cost of repeating each character 16 times.
+
+\begin{table}[h]
+\centering
+\caption{Variety experiment, small model. Final held-out loss for the same number of unique characters, taken from the start of the corpus or spread across it. The near-unique reference (1000K, 1.5 epochs) is 1.769.}
+\label{tab:var}
+\small
+\begin{tabular}{cccc}
+\toprule
+Epochs & Unique & Contiguous slice & Spread slice \\
+\midrule
+\TabVar
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.72\linewidth]{variety.png}
+\caption{Final held-out loss for a contiguous and a spread slice of the same size. The y-axis starts at 1.5.}
+\label{fig:var}
+\end{figure}
+
+\subsection{Does dropout help?}
+Dropout is a standard defence against overfitting, so I trained the medium model with dropout 0.1 and 0.3 at 16 and 64 epochs (Table~\ref{tab:drop}). Dropout 0.3 cuts the final held-out loss at 64 epochs from 4.509 to 3.315, so it clearly slows memorisation. The best held-out loss at any checkpoint, however, does not move: 2.449 without dropout and 2.461 with it. At 16 epochs, dropout 0.3 gives a final loss of 2.250, the same as the best checkpoint without dropout. In this setting dropout reaches the same floor as early stopping, and still stays behind the small model on the same data (2.209).
+
+\begin{table}[h]
+\centering
+\caption{Dropout for the medium model on the contiguous slices.}
+\label{tab:drop}
+\small
+\begin{tabular}{cccc}
+\toprule
+Epochs & Dropout & Final held-out & Best held-out \\
+\midrule
+\TabDrop
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Limitations}
+\begin{itemize}
+\item \textbf{Scale.} The models are character-level with at most 3.21M parameters, trained on one 1.1M-character corpus. The crossing point near 4 epochs may move with model size, tokeniser and corpus.
+\item \textbf{Seeds.} Each setting has 2 seeds. Differences of about 0.02 or less, such as 1.750 against 1.769, should be read as ties.
+\item \textbf{The spread slice is not a perfect control.} About 1 in 31 training windows crosses a seam between two pieces. The held-out text is the end of the file, so pieces from late in the corpus may also be closer to it in style than early pieces are.
+\item \textbf{Fixed hyperparameters.} The learning rate and schedule were set once for all runs and not tuned per setting.
+\end{itemize}
+
+\section{Conclusion}
+With a fixed budget, repeated data hurts small language models, and it hurts larger models more. In this corpus, most of the measured cost of moderate repetition came from low variety rather than from repetition itself: 4 epochs of a well-spread slice were as good as fresh data. Dropout and early stopping both protect against memorisation but reach the same floor, and neither replaces unseen text. A natural next step is to spread every slice in the same way, so that variety is fixed and only the number of repeats changes, and to repeat the study with word-level tokens and larger models.
+
+\paragraph{Reproducibility.} \texttt{run\_experiments.py} and \texttt{run\_ablations.py} produce every run, \texttt{analyze.py} produces every table and figure, and 5 unit tests check the data pipeline, the causal mask and that each run gets the same budget.
+
+\begin{thebibliography}{1}
+\bibitem{muennighoff2023}
+N.~Muennighoff, A.~M. Rush, B.~Barak, T.~Le~Scao, A.~Piktus, N.~Tazi, S.~Pyysalo, T.~Wolf and C.~Raffel.
+\newblock Scaling data-constrained language models.
+\newblock arXiv:2305.16264, 2023.
+\end{thebibliography}
+
+\end{document}
